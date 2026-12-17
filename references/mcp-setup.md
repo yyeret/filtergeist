@@ -72,3 +72,20 @@ When enabled for a stream, Filtergeist supports two execution paths:
    python3 scripts/filtergeist.py --stream <slug> poll-apify --emit-mcp-plan --out /tmp/apify_plan.json
    ```
    Your coding agent reads `mcp_calls` from `/tmp/apify_plan.json` and invokes the listed Apify actors through MCP.
+
+---
+
+## 3. Built-In Filtergeist Management MCP Server
+
+Filtergeist includes a zero-dependency MCP server (`filtergeist/mcp_server.py`) so AI clients (Claude Code, Claude Desktop, Cursor, ChatGPT via tunnel) can manage streams, RSS/podcast sources, editorial filters, and What-If simulations directly:
+
+```bash
+# stdio transport (Claude Desktop / Claude Code / Cursor):
+python3 scripts/filtergeist.py mcp
+
+# Streamable HTTP transport (local or behind a tunnel):
+python3 scripts/filtergeist.py mcp --transport http --host 127.0.0.1 --port 8766 --token "$FILTERGEIST_MCP_TOKEN"
+```
+
+Exposed tools: `list_streams`, `get_stream`, `create_stream`, `update_stream_params`, `delete_stream`, `list_sources`, `upsert_source`, `remove_source`, `test_feed`, `update_podcast_settings`, `manage_filters`, `run_what_if`, `poll_preview`, and `build_search_plan`.
+

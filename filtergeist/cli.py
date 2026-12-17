@@ -31,6 +31,7 @@ from .render import (
     render_guide,
 )
 from .scoring import load_recent_memory, run_what_if
+from .mcp_server import FiltergeistMcpServer, serve_http, serve_stdio
 from .studio_server import run_studio
 
 
@@ -181,6 +182,19 @@ def cmd_what_if(args: argparse.Namespace) -> int:
 def cmd_studio(args: argparse.Namespace) -> int:
     run_studio(host=args.host, port=args.port, streams_dir=STREAMS_DIR)
     return 0
+
+
+def cmd_mcp(args: argparse.Namespace) -> int:
+    import os
+
+    server = FiltergeistMcpServer(
+        streams_dir=Path(args.streams_dir) if args.streams_dir else STREAMS_DIR,
+        out_root=Path(args.out_dir) if args.out_dir else None,
+    )
+    if args.transport == "http":
+        token = args.token or os.environ.get("FILTERGEIST_MCP_TOKEN") or None
+        return serve_http(server, host=args.host, port=args.port, token=token)
+    return serve_stdio(server)
 
 
 def cmd_selfcheck(_args: argparse.Namespace) -> int:
@@ -456,6 +470,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_stu.add_argument("--host", default="127.0.0.1")
     p_stu.add_argument("--port", type=int, default=8765)
     p_stu.set_defaults(func=cmd_studio)
+
+    p_mcp = sub.add_parser("mcp", help="Run the Filtergeist MCP server (stdio or Streamable HTTP)")
+    p_mcp.add_argument("--transport", choices=["stdio", "http"], default="stdio")
+    p_mcp.add_argument("--host", default="127.0.0.1")
+    p_mcp.add_argument("--port", type=int, default=8766)
+    p_mcp.add_argument("--token", default=None, help="Optional Bearer token for HTTP mode (or FILTERGEIST_MCP_TOKEN)")
+    p_mcp.add_argument("--streams-dir", default=None, help="Optional override for streams/ directory")
+    p_mcp.add_argument("--out-dir", default=None, help="Optional override for out/ directory")
+    p_mcp.set_defaults(func=cmd_mcp)
 
     sub.add_parser("selfcheck", help="Run end-to-end invariant checks").set_defaults(func=cmd_selfcheck)
     return ap
