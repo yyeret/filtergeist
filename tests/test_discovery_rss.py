@@ -1,6 +1,7 @@
 import unittest
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
+from filtergeist import UTC
 from filtergeist.discovery import parse_feed_xml
 
 

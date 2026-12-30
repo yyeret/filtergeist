@@ -22,6 +22,10 @@ For each candidate advancing past quick relevance triage (and past its native le
       "Exact verbatim substring copied character-for-character from candidate text (at most 40 words)."
     ],
     "topic_tags": ["postmortem", "databases", "backpressure"],
+    "chapters": [
+      {"startTime": 0, "title": "Intro & problem framing"},
+      {"startTime": 315, "title": "Backpressure mechanism"}
+    ],
     "axes": {
       "reframe_sharp_thesis": 5,
       "voice_risk": 4,
@@ -32,6 +36,8 @@ For each candidate advancing past quick relevance triage (and past its native le
   }
 }
 ```
+
+- `chapters` *(optional, audio/podcast items only)*: populate only when the candidate lacks original `chapters` / `chapters_url` AND has explicit timestamps in its transcript or show notes (e.g. `[MM:SS]` cues hydrated from `<podcast:transcript>`). Never fabricate timestamps when no timecoded source exists. Original publisher chapters (`<podcast:chapters>`, `<psc:chapters>`, or show-notes timestamps) always take precedence over `spine.chapters`.
 
 ### Five `0–5` Quality Axes
 
@@ -67,6 +73,6 @@ For each candidate advancing past quick relevance triage (and past its native le
 
 - **`markdown` (`out/<stream>/issue_content.md`):** Newest-first cumulative research guide with category headings, source HTTP status, author/lane/score, thesis, why-this-matters, audit tags (pinned/down-weighted/hype-suppressed), verified verbatim quotes, transcript links, ChatGPT/Perplexity how-to prompt links, and bottom `## Items of Note`.
 - **`text_xml` (`out/<stream>/feed.xml`):** Validated RSS 2.0 XML (`xmlns:content`) for RSS readers (Feedbin, NetNewsWire, Reeder).
-- **`podcast_xml` (`out/<stream>/podcast_feed.xml`):** Validated RSS 2.0 + iTunes podcast XML (`xmlns:itunes`) containing audio picks with resolved `<enclosure>` MP3/M4A URLs for podcast apps.
+- **`podcast_xml` (`out/<stream>/podcast_feed.xml`):** Validated RSS 2.0 + iTunes + Podcasting 2.0 + Podlove Simple Chapters XML (`xmlns:itunes`, `xmlns:podcast`, `xmlns:psc`) containing audio picks with resolved `<enclosure>` MP3/M4A URLs, preserved/generated chapters (`<podcast:chapters>`, `<psc:chapters>`, and show-notes timestamps), static `out/<stream>/chapters/<id>.json` files, and `<podcast:transcript>` tags.
 - **`review_markdown` (`out/<stream>/review_content.md`):** Complete discovery audit log for human review.
-- **`json` (`out/<stream>/issue-YYYY-MM-DD.json`):** Machine-readable issue export with full score breakdowns.
+- **`json` (`out/<stream>/issue-YYYY-MM-DD.json`):** Machine-readable issue export with full score breakdowns and chapter metadata.

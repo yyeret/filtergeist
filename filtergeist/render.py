@@ -29,6 +29,18 @@ from . import (
     normalize_cycle_start,
     parse_date,
 )
+from .chapters import (
+    CHAPTERS_DIR_NAME,
+    CHAPTERS_JSON_MIME,
+    PODCAST_NS,
+    PSC_NS,
+    build_chapters_json_payload,
+    chapters_filename_for_item,
+    render_psc_chapters_xml,
+    render_show_notes_chapters_html,
+    render_show_notes_chapters_text,
+    resolve_item_chapters,
+)
 from .pool import load_cycle, save_cycle
 from .scoring import (
     category_of,
@@ -48,7 +60,9 @@ GUIDE_SEPARATOR = "\n---\n\n"
 
 ITUNES_NS = (
     'xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" '
-    'xmlns:content="http://purl.org/rss/1.0/modules/content/"'
+    'xmlns:content="http://purl.org/rss/1.0/modules/content/" '
+    f'xmlns:podcast="{PODCAST_NS}" '
+    f'xmlns:psc="{PSC_NS}"'
 )
 CONTENT_NS = 'xmlns:content="http://purl.org/rss/1.0/modules/content/"'
 
@@ -361,7 +375,26 @@ def build_text_rss_xml(cfg: dict[str, Any], items: list[dict[str, Any]], allow_n
     return xml_str
 
 
-def build_podcast_rss_xml(cfg: dict[str, Any], items: list[dict[str, Any]], allow_network: bool = True) -> str:
+def _resolve_feed_base_url(meta: dict[str, Any], explicit: str | None = None) -> str | None:
+    for candidate in (explicit, meta.get("podcast_feed_base_url"), meta.get("feed_base_url")):
+        val = str(candidate or "").strip().rstrip("/")
+        if val and is_safe_public_url(val):
+            return val
+    pimg = str(meta.get("podcast_image_url") or "").strip()
+    if pimg and is_safe_public_url(pimg):
+        parts = urllib.parse.urlsplit(pimg)
+        if parts.scheme and parts.netloc:
+            return f"{parts.scheme}://{parts.netloc}"
+    return None
+
+
+def build_podcast_rss_xml(
+    cfg: dict[str, Any],
+    items: list[dict[str, Any]],
+    allow_network: bool = True,
+    chapters_dir: Path | None = None,
+    feed_base_url: str | None = None,
+) -> str:
     meta = ((cfg.get("outputs") or {}).get("feed_metadata")) or {}
     slug = cfg.get("slug") or "default"
     cats = cfg.get("categories") or {}
@@ -370,6 +403,7 @@ def build_podcast_rss_xml(cfg: dict[str, Any], items: list[dict[str, Any]], allo
     desc = escape(meta.get("description") or cfg.get("description") or "Curated audio episodes surfaced by Filtergeist.")
     author = escape(meta.get("author") or cfg.get("owner") or "Filtergeist")
     lang = escape(meta.get("language") or "en-us")
+    base_url = _resolve_feed_base_url(meta, explicit=feed_base_url)
     now_rfc = format_datetime(datetime.now(UTC))
 
     lines = [
@@ -402,12 +436,37 @@ def build_podcast_rss_xml(cfg: dict[str, Any], items: list[dict[str, Any]], allo
         headline = it.get("title") or "(untitled)"
         url = it["canonical_url"]
         pub_dt = parse_date(it.get("published_at")) or datetime.now(UTC)
+        resolved_chapters = resolve_item_chapters(it, allow_network=allow_network)
+        chapters = resolved_chapters["chapters"]
+        chapters_url = resolved_chapters["chapters_url"]
+        chapters_type = resolved_chapters["chapters_type"] or CHAPTERS_JSON_MIME
+
+        if chapters and not chapters_url:
+            fname = chapters_filename_for_item(it)
+            if chapters_dir is not None:
+                payload = build_chapters_json_payload(chapters)
+                _atomic_write_text(
+                    chapters_dir / fname,
+                    json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+                )
+            if base_url:
+                chapters_url = f"{base_url}/{CHAPTERS_DIR_NAME}/{fname}"
+                chapters_type = CHAPTERS_JSON_MIME
+
+        thesis_text = str(spine.get("thesis") or "")
+        desc_text = thesis_text
+        if chapters:
+            chapters_txt = render_show_notes_chapters_text(chapters)
+            desc_text = f"{thesis_text}\n\n{chapters_txt}" if thesis_text else chapters_txt
+
         body = (
             f"<p><strong>Category:</strong> {escape(cat)} · <strong>Score:</strong> {escape(str(it.get('final_score')))}</p>"
             f"<p>🎧 Curated episode audio.</p>"
-            f"<p><strong>Thesis:</strong> {escape(str(spine.get('thesis') or ''))}</p>"
+            f"<p><strong>Thesis:</strong> {escape(thesis_text)}</p>"
             f"<p><strong>Why this matters:</strong> {escape(str(spine.get('novelty_claim') or ''))}</p>"
         )
+        if chapters:
+            body += render_show_notes_chapters_html(chapters)
         if it.get("transcript_url"):
             body += f'<p><a href={quoteattr(it["transcript_url"])}>Read transcript</a></p>'
         lines += [
@@ -417,10 +476,17 @@ def build_podcast_rss_xml(cfg: dict[str, Any], items: list[dict[str, Any]], allo
             f'      <guid isPermaLink="false">filtergeist-audio:{escape(slug)}:{escape(url)}</guid>',
             f"      <pubDate>{format_datetime(pub_dt)}</pubDate>",
             f'      <enclosure url={quoteattr(enc[0])} type={quoteattr(enc[1])} length="0"/>',
-            f"      <description>{_cdata(str(spine.get('thesis') or ''))}</description>",
+            f"      <description>{_cdata(desc_text)}</description>",
             f"      <content:encoded>{_cdata(body)}</content:encoded>",
-            "    </item>",
         ]
+        if chapters_url:
+            lines.append(f"      <podcast:chapters url={quoteattr(chapters_url)} type={quoteattr(chapters_type)}/>")
+        if chapters:
+            lines.append(render_psc_chapters_xml(chapters, indent="      "))
+        if it.get("transcript_url") and is_safe_public_url(str(it["transcript_url"])):
+            ttype = str(it.get("transcript_type") or "text/html")
+            lines.append(f"      <podcast:transcript url={quoteattr(str(it['transcript_url']))} type={quoteattr(ttype)}/>")
+        lines.append("    </item>")
     lines += ["  </channel>", "</rss>", ""]
     xml_str = "\n".join(lines)
     ET.fromstring(xml_str)
@@ -439,6 +505,15 @@ def build_issue_json(
     items = []
     for c in selected:
         spine = c.get("spine") or {}
+        resolved_chapters = resolve_item_chapters(c, allow_network=False)
+        chapter_fields: dict[str, Any] = {}
+        if resolved_chapters["chapters"]:
+            chapter_fields["chapters"] = resolved_chapters["chapters"]
+        if resolved_chapters["chapters_url"]:
+            chapter_fields["chapters_url"] = resolved_chapters["chapters_url"]
+            chapter_fields["chapters_type"] = resolved_chapters["chapters_type"]
+        if resolved_chapters["chapters_source"]:
+            chapter_fields["chapters_source"] = resolved_chapters["chapters_source"]
         items.append({
             "candidate_id": hashlib.sha256(c["canonical_url"].encode("utf-8")).hexdigest()[:16],
             "canonical_url": c["canonical_url"],
@@ -456,7 +531,12 @@ def build_issue_json(
             "final_score": c.get("final_score"),
             "score_breakdown": c.get("score_breakdown"),
             "link_check_status": c.get("link_check_status"),
-            **({k: c[k] for k in ("transcript_url", "media_url", "media_type", "must_include", "editor_note") if k in c}),
+            **({
+                k: c[k]
+                for k in ("transcript_url", "transcript_type", "media_url", "media_type", "must_include", "editor_note")
+                if k in c
+            }),
+            **chapter_fields,
         })
     return {
         "stream": cfg.get("slug"),
@@ -609,7 +689,15 @@ def render_guide(
 
     if fmts.get("podcast_xml", False):
         pfeed_path = out_dir / PODCAST_FEED_NAME
-        _atomic_write_text(pfeed_path, build_podcast_rss_xml(cfg, all_scored, allow_network=not no_link_check))
+        _atomic_write_text(
+            pfeed_path,
+            build_podcast_rss_xml(
+                cfg,
+                all_scored,
+                allow_network=not no_link_check,
+                chapters_dir=out_dir / CHAPTERS_DIR_NAME,
+            ),
+        )
         written["podcast_xml"] = str(pfeed_path)
 
     if fmts.get("json", False):

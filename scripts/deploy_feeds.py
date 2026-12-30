@@ -14,16 +14,24 @@ Idempotently:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import html
 import json
 import os
+import re
 import shutil
 import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
+from xml.sax.saxutils import quoteattr
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+PODCAST_NS = "https://podcastindex.org/namespace/1.0"
+_ITEM_RE = re.compile(r"(<item\b[^>]*>)(.*?)(</item>)", re.DOTALL)
+_LINK_RE = re.compile(r"<link>(.*?)</link>", re.DOTALL)
 
 
 def cf_api(method: str, path: str, token: str, payload: dict | None = None) -> tuple[int, dict]:
@@ -72,13 +80,50 @@ def _rewrite_audio_urls(xml_text: str, pages_hostname: str, audio_hostname: str 
     return xml_text
 
 
+def _ensure_hosted_chapter_links(
+    xml_text: str,
+    pages_hostname: str,
+    chapter_files: set[str],
+) -> str:
+    """Ensure items with staged chapters/<id>.json files expose <podcast:chapters> on pages_hostname."""
+    if not chapter_files:
+        return xml_text
+    host = _norm_host(pages_hostname)
+    injected = False
+
+    def _patch_item(match: re.Match[str]) -> str:
+        nonlocal injected
+        open_tag, body, close_tag = match.group(1), match.group(2), match.group(3)
+        if "<podcast:chapters" in body:
+            return match.group(0)
+        m_link = _LINK_RE.search(body)
+        if not m_link:
+            return match.group(0)
+        item_url = html.unescape(m_link.group(1).strip())
+        fname = f"{hashlib.sha256(item_url.encode('utf-8')).hexdigest()[:16]}.json"
+        if fname not in chapter_files:
+            return match.group(0)
+        chapter_url = f"https://{host}/chapters/{fname}"
+        tag = f'      <podcast:chapters url={quoteattr(chapter_url)} type="application/json+chapters"/>\n'
+        injected = True
+        return f"{open_tag}{body}{tag}    {close_tag}"
+
+    updated = _ITEM_RE.sub(_patch_item, xml_text)
+    if injected and "xmlns:podcast=" not in updated:
+        updated = updated.replace("<rss ", f'<rss xmlns:podcast="{PODCAST_NS}" ', 1)
+    if injected:
+        ET.fromstring(updated)
+    return updated
+
+
 def stage_dist(
     stream: str,
     dist_dir: Path,
     hostname: str,
     audio_hostname: str | None = None,
+    out_root: Path | None = None,
 ) -> None:
-    out_dir = REPO_ROOT / "out" / stream
+    out_dir = (out_root if out_root is not None else (REPO_ROOT / "out")) / stream
     if not out_dir.is_dir():
         raise FileNotFoundError(f"Stream output directory not found: {out_dir}")
 
@@ -86,11 +131,22 @@ def stage_dist(
         shutil.rmtree(dist_dir)
     dist_dir.mkdir(parents=True, exist_ok=True)
 
+    chapter_files: set[str] = set()
+    chapters_src = out_dir / "chapters"
+    if chapters_src.is_dir():
+        chapters_dst = dist_dir / "chapters"
+        chapters_dst.mkdir(parents=True, exist_ok=True)
+        for ch_json in sorted(chapters_src.glob("*.json")):
+            shutil.copy2(ch_json, chapters_dst / ch_json.name)
+            chapter_files.add(ch_json.name)
+
     for fname in ("feed.xml", "podcast_feed.xml", "clips_feed.xml", "briefing_feed.xml"):
         src = out_dir / fname
         if src.is_file():
             content = src.read_text(encoding="utf-8")
             content = _rewrite_audio_urls(content, hostname, audio_hostname)
+            if fname != "feed.xml":
+                content = _ensure_hosted_chapter_links(content, hostname, chapter_files)
             (dist_dir / fname).write_text(content, encoding="utf-8")
 
     for logo in out_dir.glob("*.png"):
@@ -115,6 +171,12 @@ def stage_dist(
   Content-Type: application/rss+xml; charset=utf-8
   X-Robots-Tag: noindex, nofollow, noarchive, nosnippet
   Cache-Control: public, max-age=300
+
+/chapters/*
+  Content-Type: application/json+chapters; charset=utf-8
+  Access-Control-Allow-Origin: *
+  X-Robots-Tag: noindex, nofollow, noarchive, nosnippet
+  Cache-Control: public, max-age=3600
 
 /*.mp3
   Content-Type: audio/mpeg

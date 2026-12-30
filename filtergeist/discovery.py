@@ -18,6 +18,12 @@ from . import (
     normalize_cycle_start,
     parse_date,
 )
+from .chapters import (
+    extract_podcast_chapters_ref,
+    extract_podcast_transcript_ref,
+    extract_psc_chapters,
+    extract_show_notes_chapters,
+)
 
 DEFAULT_APIFY_ACTORS = {
     "linkedin_profiles": "apimaestro~linkedin-batch-profile-posts-scraper",
@@ -129,10 +135,23 @@ def parse_feed_xml(xml_bytes: bytes, source: dict[str, Any], cutoff: datetime) -
             continue
         title = clean_html(_child_text(entry, ("title",)))
         author = clean_html(_child_text(entry, ("creator", "author"))) or source.get("name")
-        body_raw = _child_text(entry, ("encoded", "content")) or _child_text(entry, ("summary", "description"))
+        encoded_raw = _child_text(entry, ("encoded", "content"))
+        summary_raw = _child_text(entry, ("summary", "description"))
+        body_raw = encoded_raw or summary_raw
+
+        chapters_ref = extract_podcast_chapters_ref(entry)
+        psc_chapters = extract_psc_chapters(entry)
+        transcript_ref = extract_podcast_transcript_ref(entry)
+        is_pod_entry = platform == "podcast" or bool(media_url) or bool(chapters_ref) or bool(psc_chapters)
+        show_notes_chapters = (
+            extract_show_notes_chapters(encoded_raw) or extract_show_notes_chapters(summary_raw)
+            if is_pod_entry and not psc_chapters
+            else []
+        )
+
         item: dict[str, Any] = {
             "canonical_url": curl,
-            "url": link,
+            "url": link or media_url or curl,
             "title": title or None,
             "author": author or None,
             "published_at": pub_dt.isoformat() if pub_dt else None,
@@ -145,6 +164,21 @@ def parse_feed_xml(xml_bytes: bytes, source: dict[str, Any], cutoff: datetime) -
         if media_url:
             item["media_url"] = media_url
             item["media_type"] = media_type
+        if transcript_ref:
+            item["transcript_url"] = transcript_ref[0]
+            item["transcript_type"] = transcript_ref[1]
+        if chapters_ref:
+            item["chapters_url"] = chapters_ref[0]
+            item["chapters_type"] = chapters_ref[1]
+            item["chapters_source"] = "podcast_chapters_json"
+        if psc_chapters:
+            item["chapters"] = psc_chapters
+            if not chapters_ref:
+                item["chapters_source"] = "psc_chapters"
+        elif show_notes_chapters:
+            item["chapters"] = show_notes_chapters
+            if not chapters_ref:
+                item["chapters_source"] = "show_notes"
         out.append(item)
         if len(out) >= max_entries:
             break

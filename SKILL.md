@@ -113,7 +113,7 @@ Read the stream's `audience`, `categories`, and `agent_lenses` alongside `refere
 
 1. **Quick relevance screen (`0–4`):** advance candidates meeting `audience.triage_min_relevance` (default `3`), `"uncertain"` items, `must_include` pins, and any low-scoring item marked `"explore_probe": true` (10% false-negative check), up to `max_spines`. Record skipped items with `"jev": {"relevance": <0-2>, "decision": "likely_reject"}`.
 2. **Lens check (`deep` mode `exa_agent_*` items):** score fetched article text `0–10` against the lens's `gate_rubric`. Items below `min_gate_score_10` receive `"spine": {"reject": true, "reject_reason": "Failed native <lens> gate (<score>/10): ...", ...}`.
-3. **Full review (`spine`):** read the candidate's `text` and emit the JSON object in `references/schema-and-rubric.md` (`reject`, `reject_reason`, `slop`, `category`, `thesis`, `novelty_claim`, up to 3 **exact verbatim** `best_quotes`, `topic_tags`, and `0–5` `axes`).
+3. **Full review (`spine`):** read the candidate's `text` and emit the JSON object in `references/schema-and-rubric.md` (`reject`, `reject_reason`, `slop`, `category`, `thesis`, `novelty_claim`, up to 3 **exact verbatim** `best_quotes`, `topic_tags`, optional `chapters` for audio/podcast items that lack original `chapters`/`chapters_url` and have timestamped transcripts or show notes, and `0–5` `axes`).
 
 Write the list of evaluation objects to `$WORKDIR/evaluated.json`.
 
