@@ -72,9 +72,23 @@ def _child_text(elem: ET.Element, names: tuple[str, ...]) -> str:
     return ""
 
 
+def _parse_xml_tolerant(text: str) -> ET.Element:
+    """Parse XML, recovering cleanly when huge podcast RSS feeds are truncated at max_bytes."""
+    try:
+        return ET.fromstring(text)
+    except ET.ParseError:
+        last_item = text.rfind("</item>")
+        if last_item != -1:
+            return ET.fromstring(text[: last_item + len("</item>")] + "\n</channel></rss>")
+        last_entry = text.rfind("</entry>")
+        if last_entry != -1:
+            return ET.fromstring(text[: last_entry + len("</entry>")] + "\n</feed>")
+        raise
+
+
 def parse_feed_xml(xml_bytes: bytes, source: dict[str, Any], cutoff: datetime) -> list[dict[str, Any]]:
     text = xml_bytes.decode("utf-8", errors="replace").lstrip()
-    root = ET.fromstring(text)
+    root = _parse_xml_tolerant(text)
     entries = (
         [el for el in root if _local_tag(el.tag) == "entry"]
         if _local_tag(root.tag) == "feed"
@@ -107,7 +121,7 @@ def parse_feed_xml(xml_bytes: bytes, source: dict[str, Any], cutoff: datetime) -
                     media_url, media_type = eurl, etype or "audio/mpeg"
         if not link:
             link = _child_text(entry, ("guid", "id"))
-        curl = canonical_url(link)
+        curl = canonical_url(link) or canonical_url(media_url or "")
         if not curl:
             continue
         pub_dt = parse_date(_child_text(entry, ("published", "pubdate", "updated", "date")))
