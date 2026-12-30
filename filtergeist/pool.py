@@ -25,6 +25,11 @@ from . import (
     normalize_cycle_start,
     title_key,
 )
+from .chapters import (
+    format_timestamped_transcript,
+    is_timestamped_transcript_ref,
+    parse_transcript_cues,
+)
 from .discovery import active_must_includes, parse_feed_xml
 
 SHORTENER_HOSTS = {
@@ -169,11 +174,45 @@ def ingest_flexible_records(raw: Any, default_lane: str = "exa_search") -> list[
             "source": raw.get("source"),
             **({"content_lens": raw["content_lens"]} if raw.get("content_lens") else {}),
             **({"agent_why": raw["why"]} if raw.get("why") else {}),
-            **({"transcript_url": str(url)} if is_pod_lib or raw.get("transcript_url") else {}),
+            **({"transcript_url": str(raw.get("transcript_url") or url)} if is_pod_lib or raw.get("transcript_url") else {}),
             **({"must_include": True, "editor_note": raw.get("editor_note")} if raw.get("must_include") else {}),
-            **({k: raw[k] for k in ("media_url", "media_type", "url_aliases") if k in raw}),
+            **({
+                k: raw[k]
+                for k in (
+                    "media_url",
+                    "media_type",
+                    "url_aliases",
+                    "transcript_type",
+                    "chapters",
+                    "chapters_url",
+                    "chapters_type",
+                    "chapters_source",
+                    "raw_description",
+                )
+                if k in raw
+            }),
         }]
     return []
+
+
+def fetch_transcript_http(url: str, mime_type: str = "", max_chars: int = 100000, timeout_s: int = 18) -> str:
+    """Fetch a <podcast:transcript> resource, preserving [MM:SS] timestamps when available."""
+    if not is_safe_public_url(url):
+        return ""
+    try:
+        status, ct, body, _ = http_get(url, timeout_s=timeout_s, max_bytes=2_000_000)
+        if status != 200 or not body:
+            return ""
+        raw_text = body.decode("utf-8", errors="replace")
+        effective_mime = mime_type or ct
+        cues = parse_transcript_cues(raw_text, effective_mime)
+        if cues:
+            return format_timestamped_transcript(cues, max_chars=max_chars)
+        if "html" in effective_mime.lower():
+            return clean_html(raw_text)[:max_chars]
+        return WS_RE.sub(" ", raw_text).strip()[:max_chars]
+    except NET_XML_ERRORS:
+        return ""
 
 
 def fetch_full_text_http(url: str, max_chars: int = 12000, timeout_s: int = 18) -> str:
@@ -299,7 +338,23 @@ def prepare_pool(
             if item.get("must_include"):
                 existing["must_include"] = True
                 existing["editor_note"] = item.get("editor_note") or existing.get("editor_note")
-            for key in ("title", "author", "published_at", "transcript_url", "content_lens", "agent_why", "category_hint"):
+            for key in (
+                "title",
+                "author",
+                "published_at",
+                "transcript_url",
+                "transcript_type",
+                "media_url",
+                "media_type",
+                "chapters",
+                "chapters_url",
+                "chapters_type",
+                "chapters_source",
+                "raw_description",
+                "content_lens",
+                "agent_why",
+                "category_hint",
+            ):
                 if not existing.get(key) and item.get(key):
                     existing[key] = item[key]
 
@@ -330,12 +385,54 @@ def prepare_pool(
             cap = max_pod if c.get("transcript_url") else max_art
             if len(hyd.get("text") or "") > len(c.get("text") or ""):
                 c["text"] = hyd["text"][:cap]
-            for k in ("title", "author", "published_at"):
+            for k in (
+                "title",
+                "author",
+                "published_at",
+                "chapters",
+                "chapters_url",
+                "chapters_type",
+                "chapters_source",
+                "transcript_url",
+                "transcript_type",
+            ):
                 if not c.get(k) and hyd.get(k):
                     c[k] = hyd[k]
 
     http_hydrated = 0
     if not no_http_hydrate:
+        to_fetch_transcripts = [
+            c
+            for c in novel
+            if c.get("transcript_url")
+            and canonical_url(str(c["transcript_url"])) != c["canonical_url"]
+            and (
+                len((c.get("text") or "").split()) < 400
+                or (
+                    not c.get("chapters")
+                    and not c.get("chapters_url")
+                    and is_timestamped_transcript_ref(c.get("transcript_url"), c.get("transcript_type"))
+                )
+            )
+        ]
+
+        def _hydrate_transcript(cand: dict[str, Any]) -> bool:
+            txt = fetch_transcript_http(
+                str(cand["transcript_url"]),
+                mime_type=str(cand.get("transcript_type") or ""),
+                max_chars=max_pod,
+            )
+            if txt:
+                prefix = (cand.get("text") or "").strip()
+                combined = f"{prefix}\n\n## Transcript\n{txt}".strip() if prefix else txt
+                cand["text"] = combined[:max_pod]
+                return True
+            return False
+
+        if to_fetch_transcripts:
+            with ThreadPoolExecutor(max_workers=8) as ex:
+                http_hydrated += sum(1 for ok in ex.map(_hydrate_transcript, to_fetch_transcripts) if ok)
+
         to_fetch = [c for c in novel if not c.get("transcript_url") and len((c.get("text") or "").split()) < lane_min_words(c, cfg)]
 
         def _hydrate(cand: dict[str, Any]) -> bool:
@@ -346,7 +443,7 @@ def prepare_pool(
             return False
 
         with ThreadPoolExecutor(max_workers=8) as ex:
-            http_hydrated = sum(1 for ok in ex.map(_hydrate, to_fetch) if ok)
+            http_hydrated += sum(1 for ok in ex.map(_hydrate, to_fetch) if ok)
 
     probe_pct = round(float(defs.get("exploration_probe_rate", 0.1)) * 100)
     needs_exa_fetch: list[str] = []
